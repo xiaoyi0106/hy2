@@ -2,6 +2,30 @@
 # Hysteria2 一键配置:生成密码、写配置、启动服务、输出客户端节点
 set -e
 [ "$(id -u)" = 0 ] || { echo "请用 root 运行"; exit 1; }
+export PATH="$PATH:/usr/sbin:/sbin"
+
+# 端口跳跃靠 iptables;最小版系统常没装。按包管理器自动装,装不上就明说原因,
+# 不要静默失败后在后面报一句 command not found。
+ensure_iptables() {
+  command -v iptables >/dev/null 2>&1 && return 0
+  echo "未检测到 iptables,正在安装..."
+  if command -v apt-get >/dev/null 2>&1; then
+    apt-get update && apt-get install -y iptables
+  elif command -v dnf >/dev/null 2>&1; then
+    dnf install -y iptables
+  elif command -v yum >/dev/null 2>&1; then
+    yum install -y iptables
+  elif command -v apk >/dev/null 2>&1; then
+    apk add iptables
+  else
+    echo "❌ 没找到 apt-get/dnf/yum/apk,不知道怎么装 iptables。系统信息:"
+    cat /etc/os-release 2>/dev/null || true
+    exit 1
+  fi
+  hash -r
+  command -v iptables >/dev/null 2>&1 || { echo "❌ iptables 安装后仍找不到,请把上面的安装输出截图发来"; exit 1; }
+  echo "iptables 已就绪: $(command -v iptables)"
+}
 
 command -v hysteria >/dev/null || bash <(curl -fsSL https://get.hy2.sh/)
 read -rp "域名(已解析到本机,留空用自签证书): " DOMAIN
@@ -9,7 +33,7 @@ read -rp "端口 [443]: " PORT; PORT=${PORT:-443}
 read -rp "端口跳跃范围(如 20000-30000,留空不开): " HOP
 case "$PORT" in *[!0-9]*|'') echo "端口只能填单个数字(如 443),跳跃范围填下一项"; exit 1;; esac
 if [ -n "$HOP" ]; then
-  command -v iptables >/dev/null || { apt-get update -qq && apt-get install -y -qq iptables; }
+  ensure_iptables
   case "$HOP" in [0-9]*-[0-9]*) ;; *) echo "跳跃范围格式不对,应如 20000-30000"; exit 1;; esac
 fi
 # 重跑脚本时沿用旧密码,避免已配好的客户端节点失效
@@ -64,7 +88,7 @@ command -v ufw >/dev/null && ufw allow $PORT/udp >/dev/null 2>&1 || true
 command -v firewall-cmd >/dev/null && { firewall-cmd --permanent --add-port=$PORT/udp >/dev/null 2>&1; firewall-cmd --reload >/dev/null 2>&1; } || true
 
 if [ -n "$HOP" ]; then
-  command -v iptables >/dev/null || { apt-get update -qq && apt-get install -y -qq iptables; }
+  ensure_iptables
   START=${HOP%-*}; END=${HOP#*-}
   iptables -t nat -C PREROUTING -p udp --dport $START:$END -j REDIRECT --to-ports $PORT 2>/dev/null ||   iptables -t nat -A PREROUTING -p udp --dport $START:$END -j REDIRECT --to-ports $PORT
   command -v ufw >/dev/null && ufw allow $START:$END/udp >/dev/null 2>&1 || true
