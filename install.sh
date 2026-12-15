@@ -5,6 +5,7 @@ set -e
 
 read -rp "域名(已解析到本机,留空用自签证书): " DOMAIN
 read -rp "端口 [443]: " PORT; PORT=${PORT:-443}
+read -rp "端口跳跃范围(如 20000-30000,留空不开): " HOP
 PASS=$(openssl rand -base64 18 | tr -d '/+=' | head -c 20)
 
 mkdir -p /etc/hysteria
@@ -51,6 +52,13 @@ fi
 command -v ufw >/dev/null && ufw allow $PORT/udp >/dev/null 2>&1 || true
 command -v firewall-cmd >/dev/null && { firewall-cmd --permanent --add-port=$PORT/udp >/dev/null 2>&1; firewall-cmd --reload >/dev/null 2>&1; } || true
 
+if [ -n "$HOP" ]; then
+  START=${HOP%-*}; END=${HOP#*-}
+  iptables -t nat -C PREROUTING -p udp --dport $START:$END -j REDIRECT --to-ports $PORT 2>/dev/null ||   iptables -t nat -A PREROUTING -p udp --dport $START:$END -j REDIRECT --to-ports $PORT
+  command -v ufw >/dev/null && ufw allow $START:$END/udp >/dev/null 2>&1 || true
+  command -v firewall-cmd >/dev/null && { firewall-cmd --permanent --add-port=$START-$END/udp >/dev/null 2>&1; firewall-cmd --reload >/dev/null 2>&1; } || true
+  echo "端口跳跃已开: $HOP -> $PORT (云厂商安全组记得放行 $HOP/UDP)"
+fi
 systemctl enable --now hysteria-server
 sleep 2
 systemctl is-active hysteria-server >/dev/null && echo "✅ 服务已启动" || { echo "❌ 启动失败,看日志:"; journalctl -u hysteria-server -n 20 --no-pager; exit 1; }
@@ -58,6 +66,6 @@ systemctl is-active hysteria-server >/dev/null && echo "✅ 服务已启动" || 
 echo
 echo "===== 客户端节点 ====="
 echo "地址: $DOMAIN  端口: $PORT  密码: $PASS  SNI: $SNI  跳过验证: $INSECURE"
-echo "分享链接: hysteria2://$PASS@$DOMAIN:$PORT/?sni=$SNI&insecure=$INSECURE#hy2"
+[ -n "$HOP" ] && echo "分享链接: hysteria2://$PASS@$DOMAIN:$PORT/?sni=$SNI&insecure=$INSECURE&mport=$HOP#hy2" || echo "分享链接: hysteria2://$PASS@$DOMAIN:$PORT/?sni=$SNI&insecure=$INSECURE#hy2"
 echo "Loon 节点行:"
-echo "hy2 = hysteria2, $DOMAIN, $PORT, password=$PASS, sni=$SNI, skip-cert-verify=$([ $INSECURE = 1 ] && echo true || echo false), udp=true"
+echo "hy2 = hysteria2, $DOMAIN, $PORT, password=$PASS, sni=$SNI, skip-cert-verify=$([ $INSECURE = 1 ] && echo true || echo false), udp=true$([ -n "$HOP" ] && echo ", ports=$HOP")"
