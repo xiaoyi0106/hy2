@@ -9,6 +9,7 @@ read -rp "端口 [443]: " PORT; PORT=${PORT:-443}
 read -rp "端口跳跃范围(如 20000-30000,留空不开): " HOP
 case "$PORT" in *[!0-9]*|'') echo "端口只能填单个数字(如 443),跳跃范围填下一项"; exit 1;; esac
 if [ -n "$HOP" ]; then
+  command -v iptables >/dev/null || { apt-get update -qq && apt-get install -y -qq iptables; }
   case "$HOP" in [0-9]*-[0-9]*) ;; *) echo "跳跃范围格式不对,应如 20000-30000"; exit 1;; esac
 fi
 # 重跑脚本时沿用旧密码,避免已配好的客户端节点失效
@@ -63,6 +64,7 @@ command -v ufw >/dev/null && ufw allow $PORT/udp >/dev/null 2>&1 || true
 command -v firewall-cmd >/dev/null && { firewall-cmd --permanent --add-port=$PORT/udp >/dev/null 2>&1; firewall-cmd --reload >/dev/null 2>&1; } || true
 
 if [ -n "$HOP" ]; then
+  command -v iptables >/dev/null || { apt-get update -qq && apt-get install -y -qq iptables; }
   START=${HOP%-*}; END=${HOP#*-}
   iptables -t nat -C PREROUTING -p udp --dport $START:$END -j REDIRECT --to-ports $PORT 2>/dev/null ||   iptables -t nat -A PREROUTING -p udp --dport $START:$END -j REDIRECT --to-ports $PORT
   command -v ufw >/dev/null && ufw allow $START:$END/udp >/dev/null 2>&1 || true
