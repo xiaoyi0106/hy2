@@ -3,6 +3,7 @@
 set -e
 [ "$(id -u)" = 0 ] || { echo "请用 root 运行"; exit 1; }
 
+command -v hysteria >/dev/null || bash <(curl -fsSL https://get.hy2.sh/)
 read -rp "域名(已解析到本机,留空用自签证书): " DOMAIN
 read -rp "端口 [443]: " PORT; PORT=${PORT:-443}
 read -rp "端口跳跃范围(如 20000-30000,留空不开): " HOP
