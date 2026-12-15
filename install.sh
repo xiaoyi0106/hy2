@@ -7,7 +7,16 @@ command -v hysteria >/dev/null || bash <(curl -fsSL https://get.hy2.sh/)
 read -rp "域名(已解析到本机,留空用自签证书): " DOMAIN
 read -rp "端口 [443]: " PORT; PORT=${PORT:-443}
 read -rp "端口跳跃范围(如 20000-30000,留空不开): " HOP
-PASS=$(openssl rand -base64 18 | tr -d '/+=' | head -c 20)
+case "$PORT" in *[!0-9]*|'') echo "端口只能填单个数字(如 443),跳跃范围填下一项"; exit 1;; esac
+if [ -n "$HOP" ]; then
+  case "$HOP" in [0-9]*-[0-9]*) ;; *) echo "跳跃范围格式不对,应如 20000-30000"; exit 1;; esac
+fi
+# 重跑脚本时沿用旧密码,避免已配好的客户端节点失效
+PASS=""
+if [ -f /etc/hysteria/config.yaml ]; then
+  PASS=$(sed -n 's/^[[:space:]]*password:[[:space:]]*//p' /etc/hysteria/config.yaml | head -n1)
+fi
+[ -n "$PASS" ] || PASS=$(openssl rand -base64 18 | tr -d '/+=' | head -c 20)
 
 mkdir -p /etc/hysteria
 if [ -n "$DOMAIN" ]; then
@@ -31,7 +40,7 @@ EOF
 else
   openssl req -x509 -nodes -newkey ec:<(openssl ecparam -name prime256v1) \
     -keyout /etc/hysteria/server.key -out /etc/hysteria/server.crt \
-    -subj "/CN=bing.com" -days 3650 2>/dev/null
+    -subj "/CN=www.bing.com" -days 3650 2>/dev/null
   cat > /etc/hysteria/config.yaml <<EOF
 listen: :$PORT
 tls:
@@ -46,7 +55,7 @@ masquerade:
     url: https://www.bing.com
     rewriteHost: true
 EOF
-  DOMAIN=$(curl -s4 ifconfig.me); SNI=bing.com; INSECURE=1
+  DOMAIN=$(curl -s4 ifconfig.me); SNI=www.bing.com; INSECURE=1
 fi
 
 # 防火墙(有 ufw/firewalld 才开,没有跳过;云厂商安全组需手动放行 $PORT/UDP)
@@ -58,7 +67,23 @@ if [ -n "$HOP" ]; then
   iptables -t nat -C PREROUTING -p udp --dport $START:$END -j REDIRECT --to-ports $PORT 2>/dev/null ||   iptables -t nat -A PREROUTING -p udp --dport $START:$END -j REDIRECT --to-ports $PORT
   command -v ufw >/dev/null && ufw allow $START:$END/udp >/dev/null 2>&1 || true
   command -v firewall-cmd >/dev/null && { firewall-cmd --permanent --add-port=$START-$END/udp >/dev/null 2>&1; firewall-cmd --reload >/dev/null 2>&1; } || true
-  echo "端口跳跃已开: $HOP -> $PORT (云厂商安全组记得放行 $HOP/UDP)"
+  # iptables 规则重启会丢,用 systemd 服务在开机时自动补回
+  IPT=$(command -v iptables)
+  cat > /etc/systemd/system/hy2-port-hop.service <<EOF
+[Unit]
+Description=Hysteria2 port hopping iptables redirect
+After=network.target
+Before=hysteria-server.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "$IPT -t nat -C PREROUTING -p udp --dport $START:$END -j REDIRECT --to-ports $PORT 2>/dev/null || $IPT -t nat -A PREROUTING -p udp --dport $START:$END -j REDIRECT --to-ports $PORT"
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable hy2-port-hop >/dev/null 2>&1 || true
+  echo "端口跳跃已开: $HOP -> $PORT (已做开机自恢复;云厂商安全组记得放行 $HOP/UDP)"
 fi
 chown -R hysteria:hysteria /etc/hysteria 2>/dev/null || chmod -R a+rX /etc/hysteria
 systemctl restart hysteria-server
@@ -72,3 +97,5 @@ echo "地址: $DOMAIN  端口: $PORT  密码: $PASS  SNI: $SNI  跳过验证: $I
 [ -n "$HOP" ] && echo "分享链接: hysteria2://$PASS@$DOMAIN:$PORT/?sni=$SNI&insecure=$INSECURE&mport=$HOP#hy2" || echo "分享链接: hysteria2://$PASS@$DOMAIN:$PORT/?sni=$SNI&insecure=$INSECURE#hy2"
 echo "Loon 节点行:"
 echo "hy2 = hysteria2, $DOMAIN, $PORT, password=$PASS, sni=$SNI, skip-cert-verify=$([ $INSECURE = 1 ] && echo true || echo false), udp=true$([ -n "$HOP" ] && echo ", ports=$HOP")"
+echo "Surge 节点行:"
+echo "hy2 = hysteria2, $DOMAIN, $PORT, password=$PASS, sni=$SNI, skip-cert-verify=$([ $INSECURE = 1 ] && echo true || echo false)$([ -n "$HOP" ] && echo ", port-hopping=$HOP")"
