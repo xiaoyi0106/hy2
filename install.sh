@@ -59,7 +59,9 @@ if [ -n "$HOP" ]; then
   command -v firewall-cmd >/dev/null && { firewall-cmd --permanent --add-port=$START-$END/udp >/dev/null 2>&1; firewall-cmd --reload >/dev/null 2>&1; } || true
   echo "端口跳跃已开: $HOP -> $PORT (云厂商安全组记得放行 $HOP/UDP)"
 fi
-systemctl enable --now hysteria-server
+chown -R hysteria:hysteria /etc/hysteria 2>/dev/null || chmod -R a+rX /etc/hysteria
+systemctl restart hysteria-server
+systemctl enable hysteria-server >/dev/null 2>&1 || true
 sleep 2
 systemctl is-active hysteria-server >/dev/null && echo "✅ 服务已启动" || { echo "❌ 启动失败,看日志:"; journalctl -u hysteria-server -n 20 --no-pager; exit 1; }
 
