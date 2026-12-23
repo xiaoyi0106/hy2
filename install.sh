@@ -32,9 +32,13 @@ read -rp "域名(已解析到本机,留空用自签证书): " DOMAIN
 read -rp "端口 [443]: " PORT; PORT=${PORT:-443}
 read -rp "端口跳跃范围(如 20000-30000,留空不开): " HOP
 case "$PORT" in *[!0-9]*|'') echo "端口只能填单个数字(如 443),跳跃范围填下一项"; exit 1;; esac
+[ "$PORT" -ge 1 ] && [ "$PORT" -le 65535 ] || { echo "端口要在 1-65535 之间"; exit 1; }
 if [ -n "$HOP" ]; then
-  ensure_iptables
   case "$HOP" in [0-9]*-[0-9]*) ;; *) echo "跳跃范围格式不对,应如 20000-30000"; exit 1;; esac
+  HOP_START=${HOP%-*}; HOP_END=${HOP#*-}
+  case "$HOP_START$HOP_END" in *[!0-9]*) echo "跳跃范围格式不对,应如 20000-30000"; exit 1;; esac
+  [ "$HOP_START" -ge 1 ] && [ "$HOP_END" -le 65535 ] && [ "$HOP_START" -lt "$HOP_END" ] || { echo "跳跃范围要在 1-65535 之间且前小后大,如 20000-30000"; exit 1; }
+  ensure_iptables
 fi
 # 重跑脚本时沿用旧密码,避免已配好的客户端节点失效
 PASS=""
@@ -87,6 +91,22 @@ fi
 command -v ufw >/dev/null && ufw allow $PORT/udp >/dev/null 2>&1 || true
 command -v firewall-cmd >/dev/null && { firewall-cmd --permanent --add-port=$PORT/udp >/dev/null 2>&1; firewall-cmd --reload >/dev/null 2>&1; } || true
 
+# 重跑时先清掉旧的端口跳跃:旧 iptables 规则 + 开机恢复服务,
+# 否则改端口/关跳跃后旧重定向还在,重启还会恢复。
+if [ -f /etc/systemd/system/hy2-port-hop.service ]; then
+  OLD_RANGE=$(sed -n 's/.*--dport \([0-9]*:[0-9]*\).*/\1/p' /etc/systemd/system/hy2-port-hop.service | head -n1)
+  OLD_PORT=$(sed -n 's/.*--to-ports \([0-9]*\).*/\1/p' /etc/systemd/system/hy2-port-hop.service | head -n1)
+  if [ -n "$OLD_RANGE" ] && [ -n "$OLD_PORT" ]; then
+    ensure_iptables
+    while iptables -t nat -C PREROUTING -p udp --dport "$OLD_RANGE" -j REDIRECT --to-ports "$OLD_PORT" 2>/dev/null; do
+      iptables -t nat -D PREROUTING -p udp --dport "$OLD_RANGE" -j REDIRECT --to-ports "$OLD_PORT"
+    done
+  fi
+  systemctl disable hy2-port-hop >/dev/null 2>&1 || true
+  rm -f /etc/systemd/system/hy2-port-hop.service
+  systemctl daemon-reload
+fi
+
 if [ -n "$HOP" ]; then
   ensure_iptables
   START=${HOP%-*}; END=${HOP#*-}
@@ -111,7 +131,18 @@ EOF
   systemctl enable hy2-port-hop >/dev/null 2>&1 || true
   echo "端口跳跃已开: $HOP -> $PORT (已做开机自恢复;云厂商安全组记得放行 $HOP/UDP)"
 fi
-chown -R hysteria:hysteria /etc/hysteria 2>/dev/null || chmod -R a+rX /etc/hysteria
+# config.yaml 含密码、server.key 是私钥,不能给所有人读
+if id hysteria >/dev/null 2>&1; then
+  chown -R hysteria:hysteria /etc/hysteria
+  chmod 750 /etc/hysteria
+  chmod 640 /etc/hysteria/config.yaml
+  [ -f /etc/hysteria/server.key ] && chmod 640 /etc/hysteria/server.key
+  [ -f /etc/hysteria/server.crt ] && chmod 644 /etc/hysteria/server.crt
+else
+  chmod 700 /etc/hysteria
+  chmod 600 /etc/hysteria/config.yaml
+  [ -f /etc/hysteria/server.key ] && chmod 600 /etc/hysteria/server.key
+fi
 systemctl restart hysteria-server
 systemctl enable hysteria-server >/dev/null 2>&1 || true
 sleep 2
